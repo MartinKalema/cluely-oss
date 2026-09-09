@@ -1,186 +1,182 @@
 import { ipcMain, BrowserWindow } from "electron";
 import { setupIpcHandlers } from "../../main/ipc";
 import { captureScreenshot } from "../../main/screenshot";
+import { getTrustedRendererUrl } from "../../main/security";
 
-// Mock the required modules
 jest.mock("electron");
 jest.mock("../../main/screenshot");
 
 describe("IPC Handlers", () => {
-  let mockWindow: jest.Mocked<BrowserWindow>;
-  let mockWebContents: Electron.WebContents;
-  let mockSend: jest.Mock;
+  let window: BrowserWindow;
+  let frame: { url: string };
+  let event: Electron.IpcMainEvent;
+  let send: jest.SpyInstance;
+  const capture = jest.mocked(captureScreenshot);
+  const screenshot = {
+    contentType: "image/png",
+    data: Buffer.from("screenshot"),
+  };
 
   beforeEach(() => {
     jest.clearAllMocks();
-
-    // Setup mocks
-    mockSend = jest.fn();
-    // Create a more complete mock for WebContents
-    mockWebContents = {
-      send: mockSend,
-      // Add required properties from WebContents interface
-      on: jest.fn(),
-      once: jest.fn(),
-      off: jest.fn(),
-      addListener: jest.fn(),
-      removeListener: jest.fn(),
-      removeAllListeners: jest.fn(),
-      reload: jest.fn(),
-    } as unknown as Electron.WebContents;
-
-    mockWindow = {
-      webContents: mockWebContents,
-      setIgnoreMouseEvents: jest.fn(),
-    } as unknown as jest.Mocked<BrowserWindow>;
-
-    // Reset ipcMain listeners
-    (ipcMain as unknown as { _events: Record<string, unknown> })._events = {};
+    ipcMain.removeAllListeners();
+    window = new BrowserWindow();
+    frame = { url: getTrustedRendererUrl() };
+    Object.defineProperties(window.webContents, {
+      mainFrame: { value: frame, configurable: true },
+      isDestroyed: { value: jest.fn().mockReturnValue(false) },
+    });
+    event = {
+      sender: window.webContents,
+      senderFrame: frame,
+    } as unknown as Electron.IpcMainEvent;
+    send = jest.spyOn(window.webContents, "send");
+    capture.mockReset().mockResolvedValue(screenshot);
+    setupIpcHandlers(window);
   });
 
-  describe("setupIpcHandlers", () => {
-    it("sets up all required IPC handlers", () => {
-      const ipcSpy = jest.spyOn(ipcMain, "on");
+  afterEach(() => {
+    window.emit("closed");
+  });
 
-      setupIpcHandlers(mockWindow);
+  const flushCapture = () =>
+    new Promise<void>((resolve) => process.nextTick(resolve));
 
-      // Verify the handlers are registered
-      expect(ipcSpy).toHaveBeenCalledWith(
-        "capture-screenshot",
-        expect.any(Function),
-      );
-      expect(ipcSpy).toHaveBeenCalledWith(
-        "set-ignore-mouse-events",
-        expect.any(Function),
-      );
-      expect(ipcSpy).toHaveBeenCalledWith(
-        "reload-window",
-        expect.any(Function),
-      );
-      expect(ipcSpy).toHaveBeenCalledWith(
-        "open-debug-folder",
-        expect.any(Function),
-      );
+  it("returns the screenshot with its request ID", async () => {
+    ipcMain.emit("capture-screenshot", event, { requestId: "capture-1" });
+    await flushCapture();
+    expect(capture).toHaveBeenCalledTimes(1);
+    expect(send).toHaveBeenCalledWith("new-screenshot", {
+      contentType: "image/png",
+      data: screenshot.data.toString("base64"),
+      requestId: "capture-1",
     });
   });
 
-  describe("capture-screenshot handler", () => {
-    it("captures screenshot and sends it to renderer", async () => {
-      // Mock successful screenshot capture
-      const mockScreenshotData = {
-        contentType: "image/png",
-        data: Buffer.from("mock-screenshot-data"),
-      };
-      (captureScreenshot as jest.Mock).mockResolvedValue(mockScreenshotData);
+  it("accepts legacy capture calls without a request ID", async () => {
+    ipcMain.emit("capture-screenshot", event);
+    await flushCapture();
+    expect(send).toHaveBeenCalledWith(
+      "new-screenshot",
+      expect.objectContaining({ data: screenshot.data.toString("base64") }),
+    );
+  });
 
-      // Set up handlers
-      setupIpcHandlers(mockWindow);
+  it("returns correlated capture errors", async () => {
+    capture.mockRejectedValue(new Error("No screen sources available"));
+    ipcMain.emit("capture-screenshot", event, { requestId: "capture-2" });
+    await flushCapture();
+    expect(send).toHaveBeenCalledWith("screenshot-error", {
+      message: "No screen sources available",
+      requestId: "capture-2",
+    });
+  });
 
-      // Trigger the 'capture-screenshot' event
-      (ipcMain as any).emit("capture-screenshot");
+  it("returns correlated permission guidance", async () => {
+    capture.mockRejectedValue(new Error("Screen recording permission denied"));
+    ipcMain.emit("capture-screenshot", event, {
+      requestId: "permission-request",
+    });
+    await flushCapture();
+    expect(send).toHaveBeenCalledWith("screenshot-error", {
+      message:
+        "Screen Recording permission is required. Grant access in System Settings, then restart the app.",
+      requestId: "permission-request",
+    });
+  });
 
-      // Wait for the async operation to complete
-      await new Promise(process.nextTick);
+  it.each([
+    null,
+    "request",
+    { requestId: 123 },
+    { requestId: "x".repeat(129) },
+  ])("rejects invalid capture arguments: %p", async (payload) => {
+    ipcMain.emit("capture-screenshot", event, payload);
+    await flushCapture();
+    expect(capture).not.toHaveBeenCalled();
+  });
 
-      // Verify screenshot was captured and data was sent back
-      expect(captureScreenshot).toHaveBeenCalled();
-      expect(mockWebContents.send).toHaveBeenCalledWith("new-screenshot", {
-        contentType: "image/png",
-        data: mockScreenshotData.data.toString("base64"),
+  it.each(["remote document", "subframe", "other window"])(
+    "rejects all privileged IPC from a %s",
+    async (source) => {
+      let untrustedEvent = event;
+      if (source === "remote document")
+        frame.url = "https://untrusted.example/";
+      if (source === "subframe")
+        untrustedEvent = {
+          ...event,
+          senderFrame: { url: frame.url },
+        } as Electron.IpcMainEvent;
+      if (source === "other window")
+        untrustedEvent = { ...event, sender: new BrowserWindow().webContents };
+      const setIgnore = jest.spyOn(window, "setIgnoreMouseEvents");
+      const reload = jest.spyOn(window.webContents, "reload");
+      ipcMain.emit("capture-screenshot", untrustedEvent, {
+        requestId: "untrusted",
       });
-    });
-
-    it("handles screenshot capture error", async () => {
-      // Mock screenshot capture error
-      const mockError = new Error("Screenshot capture failed");
-      (captureScreenshot as jest.Mock).mockRejectedValue(mockError);
-
-      // Set up handlers
-      setupIpcHandlers(mockWindow);
-
-      // Trigger the 'capture-screenshot' event
-      (ipcMain as any).emit("capture-screenshot");
-
-      // Wait for the async operation to complete
-      await new Promise(process.nextTick);
-
-      // Verify error was sent back
-      expect(captureScreenshot).toHaveBeenCalled();
-      expect(mockWebContents.send).toHaveBeenCalledWith(
-        "screenshot-error",
-        mockError.message,
-      );
-    });
-  });
-
-  describe("set-ignore-mouse-events handler", () => {
-    it("sets ignore mouse events on window", () => {
-      // Set up handlers
-      setupIpcHandlers(mockWindow);
-
-      // Trigger the event with ignore = true
-      (ipcMain as unknown as NodeJS.EventEmitter).emit(
-        "set-ignore-mouse-events",
-        null,
-        { ignore: true },
-      );
-
-      // Verify window.setIgnoreMouseEvents was called
-      expect(mockWindow.setIgnoreMouseEvents).toHaveBeenCalledWith(true, {
-        forward: true,
+      ipcMain.emit("set-ignore-mouse-events", untrustedEvent, {
+        ignore: false,
       });
+      ipcMain.emit("reload-window", untrustedEvent);
+      await flushCapture();
+      expect(capture).not.toHaveBeenCalled();
+      expect(setIgnore).not.toHaveBeenCalled();
+      expect(reload).not.toHaveBeenCalled();
+      expect(send).not.toHaveBeenCalled();
+    },
+  );
 
-      // Trigger the event with ignore = false
-      (ipcMain as unknown as NodeJS.EventEmitter).emit(
-        "set-ignore-mouse-events",
-        null,
-        { ignore: false },
+  it.each(["navigation", "frame replacement", "window close"])(
+    "drops screenshot results after %s",
+    async (change) => {
+      let resolveCapture!: (value: typeof screenshot) => void;
+      capture.mockReturnValue(
+        new Promise((resolve) => {
+          resolveCapture = resolve;
+        }),
       );
+      ipcMain.emit("capture-screenshot", event, { requestId: "old" });
+      if (change === "navigation") frame.url = "https://untrusted.example/";
+      if (change === "frame replacement")
+        Object.defineProperty(window.webContents, "mainFrame", {
+          value: { url: frame.url },
+        });
+      if (change === "window close")
+        jest.spyOn(window, "isDestroyed").mockReturnValue(true);
+      resolveCapture(screenshot);
+      await flushCapture();
+      expect(send).not.toHaveBeenCalled();
+    },
+  );
 
-      // Verify window.setIgnoreMouseEvents was called again with false
-      expect(mockWindow.setIgnoreMouseEvents).toHaveBeenCalledWith(false, {
-        forward: true,
-      });
-    });
+  it("drops errors after the renderer navigates", async () => {
+    capture.mockRejectedValue(new Error("capture failed"));
+    ipcMain.emit("capture-screenshot", event, { requestId: "old" });
+    frame.url = "https://untrusted.example/";
+    await flushCapture();
+    expect(send).not.toHaveBeenCalled();
   });
 
-  describe("reload-window handler", () => {
-    it("reloads window contents", () => {
-      // Mock reload method
-      mockWindow.webContents.reload = jest.fn();
-
-      // Set up handlers
-      setupIpcHandlers(mockWindow);
-
-      // Trigger the 'reload-window' event
-      (ipcMain as unknown as NodeJS.EventEmitter).emit("reload-window");
-
-      // Verify window was reloaded
-      expect(mockWindow.webContents.reload).toHaveBeenCalled();
-    });
+  it("accepts valid mouse settings and rejects malformed ones", () => {
+    const setIgnore = jest.spyOn(window, "setIgnoreMouseEvents");
+    for (const payload of [undefined, null, { ignore: "false" }]) {
+      ipcMain.emit("set-ignore-mouse-events", event, payload);
+    }
+    expect(setIgnore).not.toHaveBeenCalled();
+    ipcMain.emit("set-ignore-mouse-events", event, { ignore: false });
+    expect(setIgnore).toHaveBeenCalledWith(false, { forward: true });
   });
 
-  describe("open-debug-folder handler", () => {
-    it("opens debug screenshots folder", () => {
-      // Create mock shell first
-      const mockOpenPath = jest.fn();
+  it("reloads only the trusted window", () => {
+    const reload = jest.spyOn(window.webContents, "reload");
+    ipcMain.emit("reload-window", event);
+    expect(reload).toHaveBeenCalledTimes(1);
+  });
 
-      // Add shell to the electron mock
-      const electronModule = require("electron");
-      electronModule.shell = {
-        openPath: mockOpenPath,
-      };
-
-      // Set up handlers
-      setupIpcHandlers(mockWindow);
-
-      // Trigger the 'open-debug-folder' event
-      (ipcMain as unknown as NodeJS.EventEmitter).emit("open-debug-folder");
-
-      // Verify shell.openPath was called with the correct path
-      // Note: In a real test this would check the exact path, but our mock doesn't have access to process.cwd()
-      // so we're just checking that the function was called
-      expect(mockOpenPath).toHaveBeenCalled();
-    });
+  it("removes handlers when its window closes", () => {
+    window.emit("closed");
+    expect(ipcMain.listenerCount("capture-screenshot")).toBe(0);
+    expect(ipcMain.listenerCount("set-ignore-mouse-events")).toBe(0);
+    expect(ipcMain.listenerCount("reload-window")).toBe(0);
   });
 });

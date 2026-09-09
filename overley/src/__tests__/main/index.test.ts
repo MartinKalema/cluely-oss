@@ -1,4 +1,4 @@
-// We will use dynamic imports from electron instead
+import path from "path";
 
 // We need to use jest.doMock instead of jest.mock here to control the order of mocks
 jest.doMock("electron", () => {
@@ -30,6 +30,7 @@ jest.doMock("electron", () => {
   // Create BrowserWindow constructor mock with static methods
   const BrowserWindowMock = jest.fn().mockImplementation(() => ({
     loadURL: jest.fn().mockResolvedValue(undefined),
+    loadFile: jest.fn().mockResolvedValue(undefined),
     on: jest.fn(),
     show: jest.fn(),
     webContents: {
@@ -66,6 +67,7 @@ jest.mock("../../main/window", () => ({
         on: jest.fn(),
       },
       loadURL: jest.fn().mockResolvedValue(undefined),
+      loadFile: jest.fn().mockResolvedValue(undefined),
       on: jest.fn(),
       show: jest.fn(),
     }),
@@ -76,7 +78,7 @@ jest.mock("../../main/window", () => ({
 // Mock Vite environment variables directly
 // These are normally provided by Vite at build time
 (global as any).MAIN_WINDOW_VITE_DEV_SERVER_URL = "http://localhost:3000";
-(global as any).MAIN_WINDOW_VITE_NAME = "index.html";
+(global as any).MAIN_WINDOW_VITE_NAME = "main_window";
 
 jest.mock("../../main/ipc", () => ({
   setupIpcHandlers: jest.fn(),
@@ -106,12 +108,15 @@ describe("Main Process Index", () => {
 
   // Mock global process.env to avoid actual environment changes
   const originalProcessEnv = process.env;
+  const originalPlatform = process.platform;
   beforeEach(() => {
     process.env = { ...originalProcessEnv };
+    (global as any).MAIN_WINDOW_VITE_DEV_SERVER_URL = "http://localhost:3000";
   });
 
   afterEach(() => {
     process.env = originalProcessEnv;
+    Object.defineProperty(process, "platform", { value: originalPlatform });
   });
 
   beforeEach(async () => {
@@ -137,6 +142,7 @@ describe("Main Process Index", () => {
           on: jest.fn(),
         },
         loadURL: jest.fn().mockResolvedValue(undefined),
+        loadFile: jest.fn().mockResolvedValue(undefined),
         on: jest.fn(),
         show: jest.fn(),
       }),
@@ -171,6 +177,28 @@ describe("Main Process Index", () => {
     // Check if handlers were set up
     expect(setupIpcHandlers).toHaveBeenCalled();
     expect(setupShortcutHandlers).toHaveBeenCalled();
+  });
+
+  it("loads the development renderer URL", async () => {
+    await import("../../main/index");
+    await new Promise(process.nextTick);
+
+    const mainWindow = createWindow.mock.results[0].value;
+    expect(mainWindow.loadURL).toHaveBeenCalledWith("http://localhost:3000");
+    expect(mainWindow.loadFile).not.toHaveBeenCalled();
+  });
+
+  it("loads the production renderer beside the main build directory", async () => {
+    (global as any).MAIN_WINDOW_VITE_DEV_SERVER_URL = undefined;
+
+    await import("../../main/index");
+    await new Promise(process.nextTick);
+
+    const mainWindow = createWindow.mock.results[0].value;
+    expect(mainWindow.loadFile).toHaveBeenCalledWith(
+      path.resolve(__dirname, "../../renderer/main_window/index.html"),
+    );
+    expect(mainWindow.loadURL).not.toHaveBeenCalled();
   });
 
   it("quits the app when all windows are closed (not on macOS)", async () => {

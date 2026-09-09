@@ -6,10 +6,11 @@ import { OpenAIService } from "./services/openai";
 import { useKeyboardShortcuts } from "./hooks/useKeyboardShortcuts";
 import { ScreenshotData, AnalysisResult } from "../shared/types";
 
-// @ts-expect-error - Vite environment variable
-const openai = new OpenAIService(import.meta.env.VITE_OPENAI_API_KEY);
+interface AppProps {
+  openai: Pick<OpenAIService, "analyzeCode">;
+}
 
-function App() {
+function App({ openai }: AppProps) {
   const [isOverlayVisible, setIsOverlayVisible] = useState(true); // Controls entire overlay visibility
   const [isAnalysisPanelVisible, setIsAnalysisPanelVisible] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
@@ -19,6 +20,7 @@ function App() {
   const [horizontalOffset, setHorizontalOffset] = useState(0); // In pixels, 0 is center
   const [verticalOffset, setVerticalOffset] = useState(0); // In pixels, 0 is default top position
   const scrollContainerRef = useRef<HTMLDivElement>(null);
+  const latestRequestId = useRef<string | null>(null);
 
   // Debounce refs to prevent rapid movement
   const moveTimeoutRef = useRef<NodeJS.Timeout | null>(null);
@@ -36,34 +38,42 @@ function App() {
   }, [isAnalysisPanelVisible]);
 
   // Handle screenshot capture and analysis
-  const handleScreenshot = useCallback(async (data: ScreenshotData) => {
-    console.log("Screenshot received:", {
-      contentType: data.contentType,
-      dataLength: data.data.length,
-      dataPreview: data.data.substring(0, 50) + "...",
-    });
+  const handleScreenshot = useCallback(
+    async (data: ScreenshotData) => {
+      if (data.requestId !== latestRequestId.current) return;
+      const requestId = data.requestId;
 
-    setIsLoading(true);
+      console.log("Screenshot received:", {
+        contentType: data.contentType,
+        dataLength: data.data.length,
+        dataPreview: data.data.substring(0, 50) + "...",
+      });
+
+      setIsLoading(true);
+      setError(null);
+
+      try {
+        const result = await openai.analyzeCode(data.data);
+        if (requestId === latestRequestId.current) setAnalysis(result);
+      } catch (err) {
+        console.error("Analysis error:", err);
+        if (requestId === latestRequestId.current) {
+          setError(err instanceof Error ? err.message : "Analysis failed");
+        }
+      } finally {
+        if (requestId === latestRequestId.current) setIsLoading(false);
+      }
+    },
+    [openai],
+  );
+
+  const requestAnalysis = useCallback(() => {
+    const requestId = crypto.randomUUID();
+    latestRequestId.current = requestId;
+    setAnalysis(null);
     setError(null);
-
-    try {
-      const result = await openai.analyzeCode(data.data);
-      setAnalysis(result);
-
-      // TODO: Add to message history when implementing chat functionality
-      // const newMessage: Message = {
-      //   id: Date.now().toString(),
-      //   role: "assistant",
-      //   content: result.content,
-      //   timestamp: new Date(),
-      // };
-      // setMessages((prev) => [...prev, newMessage]);
-    } catch (err) {
-      console.error("Analysis error:", err);
-      setError(err instanceof Error ? err.message : "Analysis failed");
-    } finally {
-      setIsLoading(false);
-    }
+    setIsLoading(true);
+    window.electronAPI.captureScreenshot(requestId);
   }, []);
 
   // Toggle visibility of EVERYTHING - TopBar and Analysis Panel (Cmd+\)
@@ -102,7 +112,7 @@ function App() {
 
       // Only capture screenshot if we don't have an analysis yet
       if (!analysis) {
-        window.electronAPI.captureScreenshot();
+        requestAnalysis();
       }
     } else {
       // Stop analysis - just hide the panel, don't capture screenshot
@@ -110,7 +120,7 @@ function App() {
       setIsAnalysisPanelVisible(false);
       // Don't clear analysis/error here, keep the last result
     }
-  }, [isOverlayVisible, analysis]); // Add analysis to dependencies
+  }, [isOverlayVisible, analysis, requestAnalysis]);
 
   // Move panel left (Cmd+Shift+<)
   const handleMoveLeft = useCallback(() => {
@@ -180,11 +190,9 @@ function App() {
     );
     if (isAnalysisPanelVisible && isOverlayVisible) {
       console.log("Refreshing analysis...");
-      setAnalysis(null);
-      setError(null);
-      window.electronAPI.captureScreenshot();
+      requestAnalysis();
     }
-  }, [isAnalysisPanelVisible, isOverlayVisible]);
+  }, [isAnalysisPanelVisible, isOverlayVisible, requestAnalysis]);
 
   // Ask follow-up (Cmd+Enter) - Not used anymore, remove this
   // const handleAskFollowup = useCallback(async () => {
@@ -292,14 +300,18 @@ function App() {
 
   // Set up IPC listeners
   useEffect(() => {
-    window.electronAPI.onNewScreenshot(handleScreenshot);
-    window.electronAPI.onScreenshotError((error) => {
-      setError(error);
+    const unsubscribeScreenshot =
+      window.electronAPI.onNewScreenshot(handleScreenshot);
+    const unsubscribeError = window.electronAPI.onScreenshotError((error) => {
+      if (error.requestId !== latestRequestId.current) return;
+      setError(error.message);
       setIsLoading(false);
     });
 
     return () => {
-      window.electronAPI.removeAllListeners();
+      latestRequestId.current = null;
+      unsubscribeScreenshot();
+      unsubscribeError();
     };
   }, [handleScreenshot]);
 
@@ -324,6 +336,7 @@ function App() {
           <TopBar
             onHide={handleHide}
             onStartStop={handleStartStop}
+            onRefresh={handleRefresh}
             onMoveLeft={handleMoveLeft}
             onMoveRight={handleMoveRight}
             onMoveUp={handleMoveUp}

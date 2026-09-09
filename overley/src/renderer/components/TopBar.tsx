@@ -3,6 +3,7 @@ import { useCallback } from "react";
 interface TopBarProps {
   onHide: () => void;
   onStartStop: () => void;
+  onRefresh: () => void;
   onMoveLeft: () => void;
   onMoveRight: () => void;
   onMoveUp: () => void;
@@ -15,6 +16,7 @@ interface TopBarProps {
 export function TopBar({
   onHide,
   onStartStop,
+  onRefresh,
   onMoveLeft,
   onMoveRight,
   onMoveUp,
@@ -59,6 +61,7 @@ export function TopBar({
         </button>
 
         <button
+          onClick={onRefresh}
           className="flex items-center gap-3 text-gray-300 hover:text-white transition-colors pointer-events-auto"
           onMouseEnter={handleMouseEnter}
           onMouseLeave={handleMouseLeave}

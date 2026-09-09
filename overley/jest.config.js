@@ -25,6 +25,8 @@ module.exports = {
     "^.+\\.(ts|tsx)$": ["ts-jest", { tsconfig: "./tsconfig.json" }],
   },
   testPathIgnorePatterns: ["<rootDir>/node_modules/"],
+  // The nested copy shares the root runner's identical manual mocks.
+  modulePathIgnorePatterns: ["<rootDir>/overley/__mocks__/"],
   modulePaths: ["<rootDir>/src/"],
   moduleFileExtensions: ["ts", "tsx", "js", "jsx", "json", "node"],
   testMatch: ["**/__tests__/**/*.test.(ts|tsx|js|jsx)"],

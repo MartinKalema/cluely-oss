@@ -25,6 +25,7 @@ describe("TopBar", () => {
   const mockProps = {
     onHide: jest.fn(),
     onStartStop: jest.fn(),
+    onRefresh: jest.fn(),
     onMoveLeft: jest.fn(),
     onMoveRight: jest.fn(),
     onMoveUp: jest.fn(),
@@ -66,6 +67,12 @@ describe("TopBar", () => {
 
     // Check if onHide was called
     expect(mockProps.onHide).toHaveBeenCalledTimes(1);
+  });
+
+  it("calls onRefresh when Start Over is clicked", () => {
+    render(<TopBar {...mockProps} />);
+    fireEvent.click(screen.getByText("Start Over"));
+    expect(mockProps.onRefresh).toHaveBeenCalledTimes(1);
   });
 
   it("calls onMoveLeft when the left button is clicked", () => {

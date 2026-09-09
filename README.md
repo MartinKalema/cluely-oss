@@ -14,7 +14,7 @@ Overley is an AI-powered code analysis and assistant tool that helps developers 
 
 ### Prerequisites
 
-- Node.js (v18 or newer)
+- Node.js 24 (selected by `.nvmrc`)
 - npm or yarn
 - OpenAI API key
 
@@ -28,8 +28,12 @@ Overley is an AI-powered code analysis and assistant tool that helps developers 
 
 2. Install dependencies
    ```bash
+   nvm install
+   nvm use
    npm install
    ```
+   If you do not use nvm, install Node.js 24 before running npm. The current
+   Electron Forge dependencies can exit before producing an app on Node.js 26.
 
 3. Create a `.env` file in the root directory with your OpenAI API key
    ```

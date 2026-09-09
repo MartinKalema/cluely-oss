@@ -1,6 +1,12 @@
 export interface ScreenshotData {
   contentType: string;
   data: string; // base64
+  requestId?: string;
+}
+
+export interface ScreenshotErrorData {
+  message: string;
+  requestId?: string;
 }
 
 export interface AnalysisResult {

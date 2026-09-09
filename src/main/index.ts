@@ -1,6 +1,5 @@
 import { app, BrowserWindow, Menu } from "electron";
 import path from "path";
-import fs from "fs";
 import { WindowManager } from "./window";
 import { setupIpcHandlers } from "./ipc";
 import { setupShortcutHandlers } from "./shortcuts";
@@ -68,21 +67,12 @@ const createWindow = () => {
       console.log("Dev server loaded successfully");
     });
   } else {
-    // Fix the production path
+    // Main and renderer bundles are siblings inside .vite.
     const indexPath = path.join(
       __dirname,
-      `../../renderer/${MAIN_WINDOW_VITE_NAME}/index.html`,
+      `../renderer/${MAIN_WINDOW_VITE_NAME}/index.html`,
     );
     console.log("Loading production build from:", indexPath);
-
-    // Check if file exists
-    if (!fs.existsSync(indexPath)) {
-      console.error("Index file not found at:", indexPath);
-      console.error(
-        "Directory contents:",
-        fs.readdirSync(path.dirname(indexPath)),
-      );
-    }
 
     mainWindow.loadFile(indexPath).catch((err) => {
       console.error("Failed to load production build:", err);

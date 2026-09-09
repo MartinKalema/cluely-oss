@@ -1,20 +1,23 @@
-import { contextBridge, ipcRenderer } from "electron";
+import { contextBridge, ipcRenderer, IpcRendererEvent } from "electron";
+import { ScreenshotData, ScreenshotErrorData } from "../shared/types";
 
 // Type definitions
 export interface ElectronAPI {
   // Renderer to Main
-  captureScreenshot: () => void;
+  captureScreenshot: (requestId?: string) => void;
   setIgnoreMouseEvents: (ignore: boolean) => void;
   reloadWindow: () => void;
   registerGlobalShortcut: (accelerator: string) => void;
   unregisterGlobalShortcut: (accelerator: string) => void;
 
   // Main to Renderer listeners
-  onNewScreenshot: (
-    callback: (data: { contentType: string; data: string }) => void,
-  ) => void;
-  onScreenshotError: (callback: (error: string) => void) => void;
-  onGlobalShortcut: (callback: (data: { accelerator: string }) => void) => void;
+  onNewScreenshot: (callback: (data: ScreenshotData) => void) => () => void;
+  onScreenshotError: (
+    callback: (error: ScreenshotErrorData) => void,
+  ) => () => void;
+  onGlobalShortcut: (
+    callback: (data: { accelerator: string }) => void,
+  ) => () => void;
 
   // Cleanup
   removeAllListeners: () => void;
@@ -23,7 +26,8 @@ export interface ElectronAPI {
 // Expose protected methods
 contextBridge.exposeInMainWorld("electronAPI", {
   // Renderer to Main
-  captureScreenshot: () => ipcRenderer.send("capture-screenshot"),
+  captureScreenshot: (requestId?: string) =>
+    ipcRenderer.send("capture-screenshot", { requestId }),
   setIgnoreMouseEvents: (ignore: boolean) =>
     ipcRenderer.send("set-ignore-mouse-events", { ignore }),
   reloadWindow: () => ipcRenderer.send("reload-window"),
@@ -33,14 +37,24 @@ contextBridge.exposeInMainWorld("electronAPI", {
     ipcRenderer.send("unregister-global-shortcut", { accelerator }),
 
   // Main to Renderer
-  onNewScreenshot: (callback: (data: any) => void) => {
-    ipcRenderer.on("new-screenshot", (_, data) => callback(data));
+  onNewScreenshot: (callback: (data: ScreenshotData) => void) => {
+    const listener = (_: IpcRendererEvent, data: ScreenshotData) =>
+      callback(data);
+    ipcRenderer.on("new-screenshot", listener);
+    return () => ipcRenderer.removeListener("new-screenshot", listener);
   },
-  onScreenshotError: (callback: (error: string) => void) => {
-    ipcRenderer.on("screenshot-error", (_, error) => callback(error));
+  onScreenshotError: (callback: (error: ScreenshotErrorData) => void) => {
+    const listener = (_: IpcRendererEvent, error: ScreenshotErrorData) =>
+      callback(error);
+    ipcRenderer.on("screenshot-error", listener);
+    return () => ipcRenderer.removeListener("screenshot-error", listener);
   },
-  onGlobalShortcut: (callback: (data: any) => void) => {
-    ipcRenderer.on("global-shortcut-triggered", (_, data) => callback(data));
+  onGlobalShortcut: (callback: (data: { accelerator: string }) => void) => {
+    const listener = (_: IpcRendererEvent, data: { accelerator: string }) =>
+      callback(data);
+    ipcRenderer.on("global-shortcut-triggered", listener);
+    return () =>
+      ipcRenderer.removeListener("global-shortcut-triggered", listener);
   },
 
   // Cleanup

@@ -1,146 +1,111 @@
 import {
   desktopCapturer,
+  screen,
   systemPreferences,
   shell,
   dialog,
-  BrowserWindow,
 } from "electron";
 import fs from "fs";
-import path from "path";
 import { captureScreenshot } from "../../main/screenshot";
 
-// Mock the required modules
 jest.mock("electron");
 jest.mock("fs");
-jest.mock("path");
+
+function source(displayId: string, name: string, png: string) {
+  return {
+    id: `screen:${displayId}`,
+    display_id: displayId,
+    name,
+    thumbnail: { toPNG: jest.fn(() => Buffer.from(png)) },
+  };
+}
 
 describe("Screenshot Module", () => {
+  const originalPlatform = process.platform;
+
   beforeEach(() => {
     jest.clearAllMocks();
-
-    // Mock path.join to return predictable paths
-    (path.join as jest.Mock).mockImplementation((...args) => {
-      return args.join("/");
-    });
-
-    // Default mock for fs.existsSync
     (fs.existsSync as jest.Mock).mockReturnValue(true);
-
-    // Default mock for fs.mkdirSync
     (fs.mkdirSync as jest.Mock).mockImplementation(() => {});
-
-    // Default mock for fs.writeFileSync
     (fs.writeFileSync as jest.Mock).mockImplementation(() => {});
-
-    // Default mock for system permission status
+    (screen.getPrimaryDisplay as jest.Mock).mockReturnValue({
+      id: 1,
+      size: { width: 1920, height: 1080 },
+      scaleFactor: 2,
+    });
     (systemPreferences.getMediaAccessStatus as jest.Mock).mockReturnValue(
       "granted",
     );
-
-    // Default mock for desktopCapturer.getSources
     (desktopCapturer.getSources as jest.Mock).mockResolvedValue([
-      {
-        id: "screen:1",
-        name: "Entire Screen",
-        thumbnail: {
-          toPNG: () => Buffer.from("mock-png-data"),
-          toJPEG: () => Buffer.from("mock-jpeg-data"),
-        },
-        display_id: "1",
-      },
+      source("1", "Entire Screen", "mock-png-data"),
     ]);
   });
 
-  describe("captureScreenshot", () => {
-    it("captures screenshot successfully when permissions are granted", async () => {
-      // Mock system preferences and desktop capturer
-      (systemPreferences.getMediaAccessStatus as jest.Mock).mockReturnValue(
-        "granted",
-      );
+  afterEach(() => {
+    Object.defineProperty(process, "platform", { value: originalPlatform });
+  });
 
+  describe("captureScreenshot", () => {
+    it("captures the primary screen at its native resolution", async () => {
       const result = await captureScreenshot();
 
-      // Verify desktop capturer was called with correct parameters
       expect(desktopCapturer.getSources).toHaveBeenCalledWith({
         types: ["screen"],
-        thumbnailSize: expect.any(Object),
+        thumbnailSize: { width: 3840, height: 2160 },
       });
-
-      // Verify result format
       expect(result).toEqual({
         contentType: "image/png",
-        data: expect.any(Buffer),
+        data: Buffer.from("mock-png-data"),
       });
-
-      // Verify debug screenshot was saved
-      expect(fs.writeFileSync).toHaveBeenCalled();
     });
 
-    it("creates debug directory if it does not exist", async () => {
-      // Mock that directory doesn't exist
-      (fs.existsSync as jest.Mock).mockReturnValue(false);
+    it("captures without filesystem access even when writes would fail", async () => {
+      const failFilesystemAccess = () => {
+        throw new Error("EACCES: permission denied");
+      };
+      (fs.existsSync as jest.Mock).mockImplementation(failFilesystemAccess);
+      (fs.mkdirSync as jest.Mock).mockImplementation(failFilesystemAccess);
+      (fs.writeFileSync as jest.Mock).mockImplementation(failFilesystemAccess);
 
-      await captureScreenshot();
-
-      // Verify directory was created
-      expect(fs.mkdirSync).toHaveBeenCalledWith(
-        expect.stringContaining("debug-screenshots"),
-        { recursive: true },
-      );
+      await expect(captureScreenshot()).resolves.toEqual({
+        contentType: "image/png",
+        data: Buffer.from("mock-png-data"),
+      });
+      expect(fs.existsSync).not.toHaveBeenCalled();
+      expect(fs.mkdirSync).not.toHaveBeenCalled();
+      expect(fs.writeFileSync).not.toHaveBeenCalled();
     });
 
-    it("throws error when screen permission is denied on macOS", async () => {
-      // Mock process.platform to simulate macOS
+    it("throws when screen permission is denied on macOS", async () => {
       Object.defineProperty(process, "platform", { value: "darwin" });
-
-      // Mock permission denied
       (systemPreferences.getMediaAccessStatus as jest.Mock).mockReturnValue(
         "denied",
       );
-
-      // Mock dialog
-      (dialog.showMessageBox as jest.Mock).mockResolvedValue({ response: 1 }); // Cancel button
+      (dialog.showMessageBox as jest.Mock).mockResolvedValue({ response: 1 });
 
       await expect(captureScreenshot()).rejects.toThrow(
         "Screen recording permission denied",
       );
-
-      // Verify dialog was shown
       expect(dialog.showMessageBox).toHaveBeenCalled();
-
-      // Restore platform
-      Object.defineProperty(process, "platform", { value: process.platform });
+      expect(desktopCapturer.getSources).not.toHaveBeenCalled();
     });
 
-    it("opens system preferences when user clicks open button", async () => {
-      // Mock process.platform to simulate macOS
+    it("opens system preferences when the user requests it", async () => {
       Object.defineProperty(process, "platform", { value: "darwin" });
-
-      // Mock permission denied
       (systemPreferences.getMediaAccessStatus as jest.Mock).mockReturnValue(
         "denied",
       );
-
-      // Mock dialog with user choosing to open preferences (button index 0)
       (dialog.showMessageBox as jest.Mock).mockResolvedValue({ response: 0 });
 
-      try {
-        await captureScreenshot();
-      } catch (error) {
-        // Expected to throw
-      }
-
-      // Verify system preferences were opened
+      await expect(captureScreenshot()).rejects.toThrow(
+        "Screen recording permission denied",
+      );
       expect(shell.openExternal).toHaveBeenCalledWith(
         expect.stringContaining("systempreferences"),
       );
-
-      // Restore platform
-      Object.defineProperty(process, "platform", { value: process.platform });
     });
 
-    it("handles error when no screen sources available", async () => {
-      // Mock empty sources array
+    it("throws when no screen sources are available", async () => {
       (desktopCapturer.getSources as jest.Mock).mockResolvedValue([]);
 
       await expect(captureScreenshot()).rejects.toThrow(
@@ -148,67 +113,58 @@ describe("Screenshot Module", () => {
       );
     });
 
-    it("attempts to find primary display by name", async () => {
-      // Mock multiple sources
-      const mockSources = [
-        {
-          id: "screen:1",
-          name: "Display 1",
-          thumbnail: {
-            toPNG: () => Buffer.from("display1-png"),
-            toJPEG: () => Buffer.from("display1-jpeg"),
-          },
-        },
-        {
-          id: "screen:2",
-          name: "Entire Screen",
-          thumbnail: {
-            toPNG: () => Buffer.from("entire-screen-png"),
-            toJPEG: () => Buffer.from("entire-screen-jpeg"),
-          },
-        },
-      ];
-      (desktopCapturer.getSources as jest.Mock).mockResolvedValue(mockSources);
+    it("matches the primary display ID despite misleading names and ordering", async () => {
+      const secondarySource = source("2", "Entire Screen", "secondary-png");
+      const otherSource = source("3", "Screen 1", "other-png");
+      const primarySource = source("1", "Monitor principal", "primary-png");
+      (desktopCapturer.getSources as jest.Mock).mockResolvedValue([
+        secondarySource,
+        otherSource,
+        primarySource,
+      ]);
 
       const result = await captureScreenshot();
 
-      // Should use "Entire Screen" source
-      expect(result.data.toString()).toBe("entire-screen-png");
+      expect(result.data.toString()).toBe("primary-png");
+      expect(secondarySource.thumbnail.toPNG).not.toHaveBeenCalled();
+      expect(otherSource.thumbnail.toPNG).not.toHaveBeenCalled();
     });
 
-    // Final simple test that directly tests the error notification functionality
-    it("handles permission errors and notifies focused window", () => {
-      // Create a mock window with a send function on webContents
-      const mockWindow = {
-        webContents: { send: jest.fn() },
-      };
+    it("accepts a single source when the platform omits display metadata", async () => {
+      (desktopCapturer.getSources as jest.Mock).mockResolvedValue([
+        source("", "Screen", "single-screen-png"),
+      ]);
 
-      // Set up BrowserWindow.getFocusedWindow to return our mock
-      (BrowserWindow.getFocusedWindow as jest.Mock).mockReturnValue(mockWindow);
+      const result = await captureScreenshot();
 
-      // Run the permission error handler directly (simulating what screenshot.ts does)
-      const permissionError = new Error("permission denied for recording");
-      if (
-        permissionError instanceof Error &&
-        permissionError.message.includes("permission")
-      ) {
-        const window = BrowserWindow.getFocusedWindow();
-        if (window) {
-          window.webContents.send(
-            "screenshot-error",
-            "Screen recording permission required. Please grant permission in System Preferences and restart the app.",
-          );
-        }
-      }
+      expect(result.data.toString()).toBe("single-screen-png");
+    });
 
-      // Verify that the focused window was retrieved
-      expect(BrowserWindow.getFocusedWindow).toHaveBeenCalled();
+    it("does not capture another monitor when the primary source is missing", async () => {
+      const secondarySource = source("2", "Screen 1", "secondary-png");
+      (desktopCapturer.getSources as jest.Mock).mockResolvedValue([
+        secondarySource,
+      ]);
 
-      // Verify that the error message was sent to the renderer
-      expect(mockWindow.webContents.send).toHaveBeenCalledWith(
-        "screenshot-error",
-        "Screen recording permission required. Please grant permission in System Preferences and restart the app.",
+      await expect(captureScreenshot()).rejects.toThrow(
+        "Primary display screen source is unavailable",
       );
+      expect(secondarySource.thumbnail.toPNG).not.toHaveBeenCalled();
+    });
+
+    it("rejects ambiguous sources without display metadata", async () => {
+      const sources = [
+        source("", "Screen 1", "first-png"),
+        source("", "Screen 2", "second-png"),
+      ];
+      (desktopCapturer.getSources as jest.Mock).mockResolvedValue(sources);
+
+      await expect(captureScreenshot()).rejects.toThrow(
+        "Primary display screen source is unavailable",
+      );
+      for (const screenSource of sources) {
+        expect(screenSource.thumbnail.toPNG).not.toHaveBeenCalled();
+      }
     });
   });
 });

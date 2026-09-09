@@ -1,8 +1,10 @@
-import { BrowserWindow, screen, shell } from 'electron';
-import path from 'path';
+import { BrowserWindow, screen, shell } from "electron";
+import path from "path";
+import { getSafeExternalUrl, isTrustedRendererUrl } from "./security";
 
 // Check if we're in development mode
-const isDev = process.env.NODE_ENV === 'development' || process.env.ELECTRON_IS_DEV === '1';
+const isDev =
+  process.env.NODE_ENV === "development" || process.env.ELECTRON_IS_DEV === "1";
 
 export class WindowManager {
   private window: BrowserWindow | null = null;
@@ -13,16 +15,16 @@ export class WindowManager {
     }
 
     // Fix the preload path
-    const preloadPath = path.join(__dirname, 'index.js');
-    
-    console.log('Creating window with settings:');
-    console.log('- isDev:', isDev);
-    console.log('- __dirname:', __dirname);
-    console.log('- preloadPath:', preloadPath);
+    const preloadPath = path.join(__dirname, "index.js");
+
+    console.log("Creating window with settings:");
+    console.log("- isDev:", isDev);
+    console.log("- __dirname:", __dirname);
+    console.log("- preloadPath:", preloadPath);
 
     // Match Cluely's exact window configuration
     this.window = new BrowserWindow({
-      show: process.platform === 'win32', // Show immediately on Windows
+      show: process.platform === "win32", // Show immediately on Windows
       alwaysOnTop: true,
       transparent: true,
       frame: false,
@@ -38,8 +40,8 @@ export class WindowManager {
         sandbox: false,
         contextIsolation: true,
         nodeIntegration: false,
-        devTools: true
-      }
+        devTools: true,
+      },
     });
 
     this.setupWindow();
@@ -53,42 +55,65 @@ export class WindowManager {
     this.window.setContentProtection(true);
     this.window.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
     this.window.setResizable(false);
-    
+
     // Windows-specific settings
-    if (process.platform === 'win32') {
-      this.window.setAlwaysOnTop(true, 'screen-saver', 1);
+    if (process.platform === "win32") {
+      this.window.setAlwaysOnTop(true, "screen-saver", 1);
       this.window.webContents.setBackgroundThrottling(false);
     }
 
     // Set initial position and size
     this.moveToPrimaryDisplay();
-    
+
     // Start with mouse events ignored
     this.setIgnoreMouseEvents(true);
 
     // Show when ready
-    this.window.once('ready-to-show', () => {
-      console.log('Window is ready to show');
+    this.window.once("ready-to-show", () => {
+      console.log("Window is ready to show");
       this.window?.show();
     });
 
-    // Handle external links
+    const openExternalLink = (url: string) => {
+      const externalUrl = getSafeExternalUrl(url);
+      if (externalUrl) {
+        void shell.openExternal(externalUrl).catch((error: unknown) => {
+          console.error("Failed to open external link:", error);
+        });
+      }
+    };
+
+    // Keep the preload bridge attached only to the application document.
+    this.window.webContents.on("will-frame-navigate", (event) => {
+      if (event.isMainFrame && isTrustedRendererUrl(event.url)) return;
+      event.preventDefault();
+      if (event.isMainFrame) openExternalLink(event.url);
+    });
+    this.window.webContents.on("will-redirect", (event) => {
+      if (!event.isMainFrame || !isTrustedRendererUrl(event.url)) {
+        event.preventDefault();
+      }
+    });
+
     this.window.webContents.setWindowOpenHandler(({ url }) => {
-      shell.openExternal(url);
-      return { action: 'deny' };
+      openExternalLink(url);
+      return { action: "deny" };
     });
 
     // Add loading error handlers for debugging
-    this.window.webContents.on('did-fail-load', (event, errorCode, errorDescription) => {
-      console.error('Failed to load:', errorCode, errorDescription);
-    });
+    this.window.webContents.on(
+      "did-fail-load",
+      (event, errorCode, errorDescription) => {
+        console.error("Failed to load:", errorCode, errorDescription);
+      },
+    );
 
-    this.window.webContents.on('did-finish-load', () => {
-      console.log('Window finished loading');
+    this.window.webContents.on("did-finish-load", () => {
+      console.log("Window finished loading");
     });
 
     // Log any console messages from the renderer
-    this.window.webContents.on('console-message', (event, level, message, line, sourceId) => {
+    this.window.webContents.on("console-message", (event, level, message) => {
       console.log(`Renderer console: [${level}] ${message}`);
     });
   }
@@ -106,7 +131,7 @@ export class WindowManager {
     this.window.setSize(display.workArea.width, display.workArea.height);
   }
 
-  sendToRenderer(channel: string, data: any) {
+  sendToRenderer(channel: string, data: unknown) {
     if (this.window && !this.window.isDestroyed()) {
       this.window.webContents.send(channel, data);
     }

@@ -4,10 +4,7 @@ import {
   systemPreferences,
   shell,
   dialog,
-  BrowserWindow,
 } from "electron";
-import path from "path";
-import fs from "fs";
 
 // Check if we have screen recording permission on macOS
 async function checkScreenPermission(): Promise<boolean> {
@@ -87,15 +84,15 @@ export async function captureScreenshot(): Promise<{
       throw new Error("No screen sources available");
     }
 
-    // Find the primary display source
-    let primarySource = sources[0];
+    // Names and source ordering do not identify the primary monitor.
+    const primarySource =
+      sources.find(
+        (source) => source.display_id === String(primaryDisplay.id),
+      ) ??
+      (sources.length === 1 && !sources[0].display_id ? sources[0] : undefined);
 
-    // Try to find "Entire Screen" or primary display by name
-    for (const source of sources) {
-      if (source.name === "Entire Screen" || source.name.includes("Screen 1")) {
-        primarySource = source;
-        break;
-      }
+    if (!primarySource) {
+      throw new Error("Primary display screen source is unavailable");
     }
 
     console.log("Capturing from source:", primarySource.name);
@@ -105,38 +102,12 @@ export async function captureScreenshot(): Promise<{
     const data = image.toPNG();
     console.log("Screenshot captured, size:", data.length);
 
-    // Save screenshot for debugging
-    const projectRoot = process.cwd();
-    const debugDir = path.join(projectRoot, "debug-screenshots");
-
-    if (!fs.existsSync(debugDir)) {
-      fs.mkdirSync(debugDir, { recursive: true });
-    }
-
-    const timestamp = new Date().toISOString().replace(/[:.]/g, "-");
-    const filename = `screenshot-${timestamp}.png`;
-    const filepath = path.join(debugDir, filename);
-
-    fs.writeFileSync(filepath, data);
-    console.log("Screenshot saved to:", filepath);
-
     return {
       data,
       contentType: "image/png",
     };
   } catch (error) {
     console.error("Screenshot capture failed:", error);
-
-    // If it's a permission error, show helpful message
-    if (error instanceof Error && error.message.includes("permission")) {
-      const window = BrowserWindow.getFocusedWindow();
-      if (window) {
-        window.webContents.send(
-          "screenshot-error",
-          "Screen recording permission required. Please grant permission in System Preferences and restart the app.",
-        );
-      }
-    }
 
     throw error;
   }

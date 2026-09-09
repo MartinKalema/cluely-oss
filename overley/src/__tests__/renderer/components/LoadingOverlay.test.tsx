@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { act, render, screen } from "@testing-library/react";
 import { LoadingOverlay } from "../../../renderer/components/LoadingOverlay";
 
 describe("LoadingOverlay", () => {
@@ -6,7 +6,7 @@ describe("LoadingOverlay", () => {
     render(<LoadingOverlay horizontalOffset={0} verticalOffset={0} />);
 
     // Check that the loading message is in the document
-    expect(screen.getByText("Analyzing code...")).toBeInTheDocument();
+    expect(screen.getByText("Thinking...")).toBeInTheDocument();
   });
 
   it("applies the horizontal offset correctly", () => {
@@ -24,14 +24,21 @@ describe("LoadingOverlay", () => {
     );
   });
 
-  it("renders with the spinner animation", () => {
-    const { container } = render(
-      <LoadingOverlay horizontalOffset={0} verticalOffset={0} />,
-    );
-
-    // Check for the presence of the spinner elements
-    const spinnerElements = container.querySelectorAll(".animate-spin");
-    expect(spinnerElements.length).toBeGreaterThan(0);
+  it("animates the title and stops the animation on unmount", () => {
+    jest.useFakeTimers();
+    try {
+      const { unmount } = render(
+        <LoadingOverlay horizontalOffset={0} verticalOffset={0} />,
+      );
+      const title = screen.getByRole("heading", { name: "Overley" });
+      const initialTransform = title.style.transform;
+      act(() => jest.advanceTimersByTime(100));
+      expect(title.style.transform).not.toBe(initialTransform);
+      unmount();
+      expect(jest.getTimerCount()).toBe(0);
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   it("has appropriate styling classes", () => {

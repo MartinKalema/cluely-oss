@@ -98,10 +98,11 @@ export function useKeyboardShortcuts(
     });
 
     // Listen for shortcut triggers
-    window.electronAPI.onGlobalShortcut(handleShortcut);
+    const unsubscribe = window.electronAPI.onGlobalShortcut(handleShortcut);
 
     // Cleanup on unmount
     return () => {
+      unsubscribe();
       Object.values(SHORTCUTS).forEach((shortcut) => {
         window.electronAPI.unregisterGlobalShortcut(shortcut);
       });

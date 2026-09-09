@@ -1,129 +1,116 @@
-import { globalShortcut, ipcMain, BrowserWindow } from 'electron';
-import { setupShortcutHandlers } from '../../main/shortcuts';
+import { globalShortcut, ipcMain, BrowserWindow } from "electron";
+import { setupShortcutHandlers } from "../../main/shortcuts";
+import { getTrustedRendererUrl } from "../../main/security";
 
-// Mock the required modules
-jest.mock('electron');
+jest.mock("electron");
 
-describe('Shortcuts Module', () => {
-  let mockWindow: jest.Mocked<BrowserWindow>;
-  let mockWebContents: any;
-  let mockSend: jest.Mock;
-  
+describe("Shortcuts Module", () => {
+  let window: BrowserWindow;
+  let frame: { url: string };
+  let event: Electron.IpcMainEvent;
+  const accelerator = "CommandOrControl+F";
+  const register = jest.mocked(globalShortcut.register);
+
   beforeEach(() => {
     jest.clearAllMocks();
-    
-    // Setup mocks
-    mockSend = jest.fn();
-    mockWebContents = { send: mockSend };
-    mockWindow = {
-      webContents: mockWebContents
-    } as unknown as jest.Mocked<BrowserWindow>;
-
-    // Reset ipcMain listeners
-    (ipcMain as any)._events = {};
+    register.mockReset().mockReturnValue(true);
+    ipcMain.removeAllListeners();
+    window = new BrowserWindow();
+    frame = { url: getTrustedRendererUrl() };
+    Object.defineProperties(window.webContents, {
+      mainFrame: { value: frame },
+      isDestroyed: { value: jest.fn().mockReturnValue(false) },
+    });
+    event = {
+      sender: window.webContents,
+      senderFrame: frame,
+    } as unknown as Electron.IpcMainEvent;
+    setupShortcutHandlers(window);
   });
 
-  describe('setupShortcutHandlers', () => {
-    it('sets up IPC listeners for shortcut registration', () => {
-      const ipcSpy = jest.spyOn(ipcMain, 'on');
-      
-      setupShortcutHandlers(mockWindow);
-      
-      // Verify IPC handlers are registered
-      expect(ipcSpy).toHaveBeenCalledWith('register-global-shortcut', expect.any(Function));
-      expect(ipcSpy).toHaveBeenCalledWith('unregister-global-shortcut', expect.any(Function));
+  afterEach(() => {
+    window.emit("closed");
+  });
+
+  it("registers each accelerator once and delivers it to the trusted renderer", () => {
+    const send = jest.spyOn(window.webContents, "send");
+    ipcMain.emit("register-global-shortcut", event, { accelerator });
+    ipcMain.emit("register-global-shortcut", event, { accelerator });
+    expect(register).toHaveBeenCalledTimes(1);
+    register.mock.calls[0][1]();
+    expect(send).toHaveBeenCalledWith("global-shortcut-triggered", {
+      accelerator,
     });
   });
 
-  describe('register-global-shortcut handler', () => {
-    it('registers a global shortcut when requested', () => {
-      // Mock successful shortcut registration
-      (globalShortcut.register as jest.Mock).mockReturnValue(true);
-      
-      setupShortcutHandlers(mockWindow);
-      
-      // Trigger the shortcut registration event
-      const accelerator = 'CommandOrControl+F';
-      (ipcMain as any).emit('register-global-shortcut', null, { accelerator });
-      
-      // Verify globalShortcut.register was called with correct parameters
-      expect(globalShortcut.register).toHaveBeenCalledWith(accelerator, expect.any(Function));
-    });
-    
-    it('logs error when shortcut registration fails', () => {
-      // Mock failed shortcut registration
-      (globalShortcut.register as jest.Mock).mockReturnValue(false);
-      
-      // Spy on console.error
-      const consoleErrorSpy = jest.spyOn(console, 'error').mockImplementation();
-      
-      setupShortcutHandlers(mockWindow);
-      
-      // Trigger the shortcut registration event
-      const accelerator = 'CommandOrControl+F';
-      (ipcMain as any).emit('register-global-shortcut', null, { accelerator });
-      
-      // Verify error was logged
-      expect(consoleErrorSpy).toHaveBeenCalledWith(expect.stringContaining(accelerator));
-      
-      // Restore console.error
-      consoleErrorSpy.mockRestore();
-    });
-    
-    it('triggers callback and sends to renderer when shortcut is used', () => {
-      // Mock successful shortcut registration and capture the callback
-      let registeredCallback: (() => void) | null = null;
-      (globalShortcut.register as jest.Mock).mockImplementation((accelerator: string, callback: () => void) => {
-        registeredCallback = callback;
-        return true;
+  it.each(["remote document", "subframe", "other window"])(
+    "rejects shortcut registration and removal from a %s",
+    (source) => {
+      ipcMain.emit("register-global-shortcut", event, { accelerator });
+      register.mockClear();
+      let untrustedEvent = event;
+      if (source === "remote document")
+        frame.url = "https://untrusted.example/";
+      if (source === "subframe")
+        untrustedEvent = {
+          ...event,
+          senderFrame: { url: frame.url },
+        } as Electron.IpcMainEvent;
+      if (source === "other window")
+        untrustedEvent = { ...event, sender: new BrowserWindow().webContents };
+      ipcMain.emit("register-global-shortcut", untrustedEvent, {
+        accelerator: "CommandOrControl+G",
       });
-      
-      setupShortcutHandlers(mockWindow);
-      
-      // Trigger the shortcut registration event
-      const accelerator = 'CommandOrControl+F';
-      (ipcMain as any).emit('register-global-shortcut', null, { accelerator });
-      
-      // Now simulate the shortcut being triggered
-      expect(registeredCallback).not.toBeNull();
-      // We've already checked that it's not null
-      // TypeScript needs the non-null assertion to understand this
-      registeredCallback!();
-      
-      // Verify message was sent to renderer
-      expect(mockWebContents.send).toHaveBeenCalledWith(
-        'global-shortcut-triggered',
-        { accelerator }
-      );
+      ipcMain.emit("unregister-global-shortcut", untrustedEvent, {
+        accelerator,
+      });
+      expect(register).not.toHaveBeenCalled();
+      expect(globalShortcut.unregister).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([null, undefined, {}, { accelerator: 42 }, { accelerator: "" }])(
+    "ignores invalid accelerator payloads: %p",
+    (payload) => {
+      ipcMain.emit("register-global-shortcut", event, payload);
+      expect(register).not.toHaveBeenCalled();
+    },
+  );
+
+  it("handles an invalid Electron accelerator without throwing", () => {
+    register.mockImplementation(() => {
+      throw new Error("Invalid accelerator");
     });
+    expect(() =>
+      ipcMain.emit("register-global-shortcut", event, {
+        accelerator: "invalid",
+      }),
+    ).not.toThrow();
   });
 
-  describe('unregister-global-shortcut handler', () => {
-    it('unregisters a global shortcut when requested', () => {
-      setupShortcutHandlers(mockWindow);
-      
-      // Trigger the shortcut unregistration event
-      const accelerator = 'CommandOrControl+F';
-      (ipcMain as any).emit('unregister-global-shortcut', null, { accelerator });
-      
-      // Verify globalShortcut.unregister was called
-      expect(globalShortcut.unregister).toHaveBeenCalledWith(accelerator);
-    });
+  it("does not send shortcut events after the renderer navigates", () => {
+    const send = jest.spyOn(window.webContents, "send");
+    ipcMain.emit("register-global-shortcut", event, { accelerator });
+    frame.url = "https://untrusted.example/";
+    register.mock.calls[0][1]();
+    expect(send).not.toHaveBeenCalled();
   });
 
-  describe('cleanup', () => {
-    it('unregisters all shortcuts on process exit', () => {
-      setupShortcutHandlers(mockWindow);
-      
-      // Get the exit listener
-      const listeners = process.listeners('exit');
-      const exitListener = listeners[listeners.length - 1] as (code?: number) => void;
-      
-      // Trigger the exit event
-      exitListener(0);
-      
-      // Verify globalShortcut.unregisterAll was called
-      expect(globalShortcut.unregisterAll).toHaveBeenCalled();
+  it("unregisters only shortcuts owned by this window", () => {
+    ipcMain.emit("register-global-shortcut", event, { accelerator });
+    ipcMain.emit("unregister-global-shortcut", event, {
+      accelerator: "CommandOrControl+G",
     });
+    expect(globalShortcut.unregister).not.toHaveBeenCalled();
+    ipcMain.emit("unregister-global-shortcut", event, { accelerator });
+    expect(globalShortcut.unregister).toHaveBeenCalledWith(accelerator);
+  });
+
+  it("releases shortcuts and handlers on window close", () => {
+    ipcMain.emit("register-global-shortcut", event, { accelerator });
+    window.emit("closed");
+    expect(globalShortcut.unregister).toHaveBeenCalledWith(accelerator);
+    expect(ipcMain.listenerCount("register-global-shortcut")).toBe(0);
+    expect(ipcMain.listenerCount("unregister-global-shortcut")).toBe(0);
   });
 });
